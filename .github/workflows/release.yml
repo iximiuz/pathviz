@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     steps:
-      - uses: actions/checkout@v5.1.0
+      - uses: actions/checkout@v7.0.1
         with:
           # goreleaser walks the commit graph (git describe to find the
           # previous tag, git log for the changelog) but never reads the files
