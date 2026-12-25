@@ -15,7 +15,7 @@
 // The way of a packet is found on this diagram as on a map: from every hook
 // that saw it to the next one, along the lines.
 
-import { el, setWidth, store, clock, micros, short, stackName, peerName, ifaceByName, procKey, linePath, drawHook, tracer, pickable } from './core.js';
+import { el, setWidth, store, clock, micros, short, stackName, peerName, ifaceByName, procKey, linePath, drawHook, tracer, pickable, stagesOf as stagesToDraw, stageShown, chipWidth, chipOffsets } from './core.js';
 
 let ctx = null;
 let T = null;
@@ -94,7 +94,7 @@ function ending(j, p) {
   const h = box.hops[box.hops.length - 1].h;
   const name = box.layer === 'l1' ? `the ${box.hook.toLowerCase()} hook of ${h.in || h.out}` : box.layer === 'l2' ? `${box.hook} of the bridge ${h.bridge}` : box.hook;
   if (!box.exited) {
-    return { kind: 'stopped', head: `Dropped in ${name}`, text: `The packet entered ${name} and did not leave it: a rule there dropped, rejected, or queued it.`, box };
+    return { kind: 'stopped', head: `Dropped in ${name}`, text: `The packet entered ${name} and did not leave it: a rule there dropped, rejected, or queued it.${stageShown(h, ctx.stages()) ? '' : ` It was stopped in the ${h.stage} stage, which the diagram does not show.`}`, box };
   }
   const l3 = j.l3;
   switch (`${box.layer}/${box.hook}`) {
@@ -147,7 +147,8 @@ const TOP = 34, BAND_X = 36;
 // The chips of the stages inside an IP hook, in the look "Stages".
 const CHIP = { w: 52, h: 24, dx: 58, dy: 38 };
 const withStages = () => ctx.sub() === 'stages';
-const stagesOf = (name) => ((store.hooks.find((h) => h.name === name) || {}).stages || []).map((x) => x.name);
+const withSecurity = () => ctx.stages().includes('security');
+const stagesOf = (name) => stagesToDraw(name, ctx.stages());
 const HOOK_KEY = { INGRESS: 'ING', EGRESS: 'EGR', PREROUTING: 'PRE', FORWARD: 'FWD', POSTROUTING: 'POST', INPUT: 'INPUT', OUTPUT: 'OUTPUT' };
 
 const isPort = (dev) => !!dev.master;
@@ -197,7 +198,7 @@ function build() {
   let y3 = 0, y2 = 0, barY = 0, height = 0;
   if (has3) {
     // With the stages, INPUT and OUTPUT are columns of chips and need more height.
-    y3 = Math.max(on.has('l3') ? sockY + SOCK_H + (withStages() ? 246 : 150) : 44, cardsUp + TOP);
+    y3 = Math.max(on.has('l3') ? sockY + SOCK_H + (withSecurity() ? 284 : withStages() ? 246 : 150) : 44, cardsUp + TOP);
     // Room for the name of the lane under its line.
     height = y3 + 54;
   }
@@ -239,8 +240,12 @@ function build() {
   const stageHook = (key, x, y, name, dx, dy) => {
     const names = stagesOf(name);
     const n = names.length;
-    const at = (i) => [x + dx * (i - (n - 1) / 2), y + dy * (i - (n - 1) / 2)];
-    const halfW = Math.abs(dx) * (n - 1) / 2 + CHIP.w / 2 + 10, halfH = Math.abs(dy) * (n - 1) / 2 + CHIP.h / 2 + 12;
+    const widths = names.map((s) => chipWidth(s, CHIP.w));
+    // A row of chips is centered as a whole, whatever their widths are.
+    const along = dx ? chipOffsets(widths, dx - CHIP.w) : widths.map(() => 0);
+    const rowW = dx ? along[n - 1] + (widths[0] + widths[n - 1]) / 2 : Math.max(...widths);
+    const at = (i) => [dx ? x - rowW / 2 + widths[0] / 2 + along[i] : x, y + dy * (i - (n - 1) / 2)];
+    const halfW = rowW / 2 + 10, halfH = Math.abs(dy) * (n - 1) / 2 + CHIP.h / 2 + 12;
     parts.append(el('rect', { class: 'hookbox', x: x - halfW, y: y - halfH, width: 2 * halfW, height: 2 * halfH, rx: 10 }));
     // The name of the hook with its nftables family under it, as in the other
     // boxes: above a row of chips, and next to a column of them.
@@ -254,18 +259,18 @@ function build() {
     parts.append(el('text', { class: 'family', x: mid, y: ty + 15, 'text-anchor': 'middle' }, 'inet'));
     const chips = {};
     names.forEach((stage, i) => {
-      const [cx, cy] = at(i);
+      const [cx, cy] = at(i), w = widths[i];
       const g = el('g', { class: 'chip' });
-      g.append(el('rect', { x: cx - CHIP.w / 2, y: cy - CHIP.h / 2, width: CHIP.w, height: CHIP.h, rx: CHIP.h / 2 }), el('text', { x: cx, y: cy + 4, 'text-anchor': 'middle' }, stage));
+      g.append(el('rect', { x: cx - w / 2, y: cy - CHIP.h / 2, width: w, height: CHIP.h, rx: CHIP.h / 2 }), el('text', { x: cx, y: cy + 4, 'text-anchor': 'middle' }, stage));
       parts.append(g);
-      chips[stage] = { el: g, at: [cx, cy] };
+      chips[stage] = { el: g, at: [cx, cy], w };
     });
     point(key, x, y, null, true);
-    Object.assign(S.nodes.get(key), { chips, across: !!dx });
+    Object.assign(S.nodes.get(key), { chips, across: !!dx, corner: [x + halfW - 3, y - halfH + 3] });
     return halfH;
   };
   const hook = (key, x, y, name, layer, small) => {
-    if (layer === 'l3' && on.has('l3') && withStages()) { stageHook(key, x, y, name, CHIP.dx, 0); return; }
+    if (layer === 'l3' && on.has('l3') && stagesOf(name).length) { stageHook(key, x, y, name, CHIP.dx, 0); return; }
     if (!on.has(layer)) { point(key, x, y); return; }
     // The second line of a box is the nftables family of its hook. Under a
     // device hook is the name of the device of the packet on view.
@@ -345,13 +350,10 @@ function build() {
       point('SOCKout', X.MRG, sockY + SOCK_H, bar);
       // A packet goes up through INPUT and down through OUTPUT.
       let inHalf = BOX.h / 2, outHalf = BOX.h / 2;
-      if (withStages()) {
-        inHalf = stageHook('INPUT3', X.DEC, mid, 'INPUT', 0, -CHIP.dy);
-        outHalf = stageHook('OUTPUT3', X.MRG, mid, 'OUTPUT', 0, CHIP.dy);
-      } else {
-        hook('INPUT3', X.DEC, mid, 'INPUT', 'l3');
-        hook('OUTPUT3', X.MRG, mid, 'OUTPUT', 'l3');
-      }
+      if (stagesOf('INPUT').length) inHalf = stageHook('INPUT3', X.DEC, mid, 'INPUT', 0, -CHIP.dy);
+      else hook('INPUT3', X.DEC, mid, 'INPUT', 'l3');
+      if (stagesOf('OUTPUT').length) outHalf = stageHook('OUTPUT3', X.MRG, mid, 'OUTPUT', 0, CHIP.dy);
+      else hook('OUTPUT3', X.MRG, mid, 'OUTPUT', 'l3');
       line('DEC3', 'INPUT3'); line('INPUT3', 'SOCKin'); line('SOCKout', 'OUTPUT3'); line('OUTPUT3', 'MRG3');
       arrow(X.DEC, (mid + inHalf + y3) / 2 - 4, -90);
       arrow(X.MRG, (mid + outHalf + y3) / 2 + 6, 90);
@@ -401,7 +403,7 @@ function build() {
     for (const n of ['PRE', 'FWD', 'POST']) {
       S.edges.get(`${n}2`).push(`${n}3`);
       S.edges.get(`${n}3`).push(`${n}2`);
-      if (on.has('l2') && on.has('l3')) track([[X[n], y2 - BOX.h / 2], [X[n], y3 + (withStages() ? CHIP.h / 2 + 12 : BOX.h / 2)]], 'loop');
+      if (on.has('l2') && on.has('l3')) track([[X[n], y2 - BOX.h / 2], [X[n], y3 + (stagesOf({ PRE: 'PREROUTING', FWD: 'FORWARD', POST: 'POSTROUTING' }[n]).length ? CHIP.h / 2 + 12 : BOX.h / 2)]], 'loop');
     }
     if (on.has('l2') && on.has('l3')) label(X.FWD + 10, y3 + 68, 'br_netfilter', 'start');
     // The bridge devices are among the devices of the IP lane. The bar of the
@@ -550,13 +552,17 @@ function trace(j, p) {
       // ones whose probes saw the packet. It came in along the line of the
       // chips, or from the side (br_netfilter) into the middle of the box.
       const before = stops[stops.length - 2];
-      if (before && !stop.gap && (n.across ? before.at[1] === n.at[1] : before.at[0] === n.at[0])) stops.pop();
       const seen = box.hops.filter((x) => !x.h.exit && n.chips[x.h.stage]);
+      // The packet may have been stopped in a stage that is not drawn: the mark
+      // sits at the last chip before it, or at the box when there is none.
+      const hidden = !stageShown(lastHop, ctx.stages());
+      if (stopped && !seen.length) stop.mark = n.corner;
+      else if (before && !stop.gap && (n.across ? before.at[1] === n.at[1] : before.at[0] === n.at[0])) stops.pop();
       seen.forEach((x, at) => {
         const chip = n.chips[x.h.stage];
         const dead = stopped && at === seen.length - 1;
-        push(chip.at, chip.el, `lit${x.h.rewrote ? ' rewrote' : ''}${dead ? ' stopped' : ''}`);
-        if (dead) stops[stops.length - 1].mark = [chip.at[0] + CHIP.w / 2 + 2, chip.at[1] - CHIP.h / 2 + 2];
+        push(chip.at, chip.el, `lit${x.h.rewrote ? ' rewrote' : ''}${dead && !hidden ? ' stopped' : ''}`);
+        if (dead) stops[stops.length - 1].mark = [chip.at[0] + chip.w / 2 + 2, chip.at[1] - CHIP.h / 2 + 2];
       });
       inBox = n;
       stop = stops[stops.length - 1];
@@ -679,7 +685,7 @@ function detail(item) {
   d.summary = j.proto ? [j.proto.toUpperCase(), j.info, `${j.len} bytes`].filter(Boolean).join(', ') : j.frame ? [j.frame.type, j.frame.info].filter(Boolean).join(', ') : '';
   const on = onLayers();
   const line = lineage(j, shown === j ? leaf : defaultLeaf(j));
-  const hops = j.hops.filter((h) => line.has(h.copy || 0) && on.has(h.layer));
+  const hops = j.hops.filter((h) => line.has(h.copy || 0) && on.has(h.layer) && stageShown(h, ctx.stages()));
   const end = ending(j, plan(j, shown === j ? leaf : defaultLeaf(j), on));
   // Without the stages, the probes of one pass through an IP hook are one row.
   const rows = [];
@@ -706,7 +712,7 @@ function detail(item) {
     if (rewrites.length) { row.cls += ' rewrote'; row.notes.push(`This ${whole ? 'hook' : 'stage'} rewrote the ${rewrites.join(', ')}.`); }
     if (i === rows.length - 1 && end.kind === 'stopped') {
       row.cls += ' stopped';
-      row.notes.push(end.lost ? 'The packet was not seen after this point.' : 'The packet did not leave this hook.');
+      row.notes.push(end.lost ? 'The packet was not seen after this point.' : end.box && !stageShown(end.box.hops[end.box.hops.length - 1].h, ctx.stages()) ? `The packet did not leave ${end.box.hops[end.box.hops.length - 1].h.stage}/${end.box.hook}, which comes later and is not shown.` : 'The packet did not leave this hook.');
     }
     d.rows.push(row);
   });
@@ -720,11 +726,11 @@ export default {
   noun: 'packet',
   layer: '',
   about: 'One packet across the device, bridge, and IP hooks, on one diagram.',
-  // The IP hooks as one box each, or with the stages inside them (see level).
+  // The IP hooks as one box each, or with the picked stages inside them (see stagesMenu).
   subs: [{ id: 'hooks', label: 'Hooks only' }, { id: 'stages', label: 'Stages' }],
   // The layers of this view can be switched on and off one by one.
   layered: true,
-  level: { label: 'Stages', on: 'stages', off: 'hooks', about: 'The raw, mangle, nat, and filter stages inside the IP hooks, in the diagram and in the table' },
+  stages: true,
   panels: [{ id: 'packets', label: 'Packets' }, { id: 'details', label: 'Path' }],
   aria: 'The hooks of all the layers, the devices around them, and the path of the selected packet',
   init(context) { ctx = context; },
@@ -752,6 +758,6 @@ export default {
   packetHops(item) {
     const on = onLayers();
     const line = lineage(item.j, shown === item.j ? leaf : defaultLeaf(item.j));
-    return item.j.hops.map((h, i) => (line.has(h.copy || 0) && on.has(h.layer) ? i : -1)).filter((i) => i >= 0);
+    return item.j.hops.map((h, i) => (line.has(h.copy || 0) && on.has(h.layer) && stageShown(h, ctx.stages()) ? i : -1)).filter((i) => i >= 0);
   },
 };

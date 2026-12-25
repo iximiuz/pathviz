@@ -221,6 +221,7 @@ PathViz is a learning tool, not a full-featured packet capture system. There are
 - **Egress hook.** Many kernels are built without the egress hook of devices. PathViz then shows where a frame arrives, and not where it leaves.
 - **Before and after netfilter.** XDP and tc run before the ingress hook and after the egress hook, so what they drop or redirect is never seen. A drop inside the bridge itself (a blocked port, VLAN filtering) shows as a frame that passed PREROUTING and went nowhere, without the reason.
 - **Rule visibility.** PathViz shows which hooks and stages a packet crosses, but not which individual firewall rules matched it.
+- **Order of the security stage.** In INPUT, PathViz expects the security table after nat, where `iptables-nft` puts it (priority 150). The legacy iptables and the `security` priority of nftables run it before nat (priority 50), and a drop there is shown as a drop in filter.
 - **Web UI traffic.** PathViz never traces its own web UI port (7070 by default), in any network namespace.
 - **Process identification.** PathViz uses `ss` to look up the owning process shortly after a packet is seen. Short-lived processes, such as a one-shot `curl`, may have exited by then. Kernel-generated packets, such as TCP RSTs and ICMP replies, have no owning process.
 - **Output interface filtering.** The output interface isn't known yet at PREROUTING. When filtering by output interface, PathViz initially records all packets matching the other filter conditions and keeps only those that later leave through the selected interface.
@@ -241,6 +242,7 @@ The embedded view can be customized through URL parameters. Most of them work in
 | `view=embed` | Shows a compact, read-only diagram with the packet outcome. Of the header, only the speed and the connection badge remain. The filter fields and tables are hidden, and nothing in the diagram is clickable. |
 | `mode=l3`, `l2`, `l1`, or `all` | Picks the view: IP, bridge, device, or combined. |
 | `sub=hooks` | Picks the look of the view: `stages` or `hooks` for `l3` (the default is `stages`) and for `all` (the default is `hooks`), `topology` or `hooks` for `l2`. `detail=hooks` still works for `l3`. |
+| `stages=raw,filter` | Picks the stages of the IP hooks to show (`l3` and `all`): any of `raw`, `mangle`, `nat`, `filter`, and `security`. `sub=stages` stands for all of them but `security`. |
 | `layers=l2,l3` | Picks the layers of the combined view. |
 | `netns=<name>` | Picks the network namespace, by the same names as `--netns`. |
 | `panels=packets,details` | Shows the selected tables (`packets`, `details`, and for `l2` also `extra`, the MAC table) below the diagram. Without this parameter, the embedded view has a switch that replaces the diagram with the tables. `tables=packets,stages` still works. |

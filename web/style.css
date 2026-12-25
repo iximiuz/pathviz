@@ -176,8 +176,6 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 /* Buttons that are on or off one by one. */
 .toggles { display: inline-flex; gap: 4px; }
 /* The tables come first, then what the diagram shows. */
-#detail-switch:not(:empty) { margin-left: 8px; }
-#detail-switch:empty { display: none; }
 #panel-group .menus:not(:empty) { margin-left: 0; }
 .toggles button[aria-pressed="true"] { background: var(--chip); border-color: var(--track); color: var(--ink); }
 .toggles button[aria-pressed="false"] { background: var(--panel); border-color: var(--line); color: var(--muted); text-decoration: line-through; }
@@ -698,7 +696,7 @@ body.embed { background: var(--paper); }
    between the path and the tables, the speed, and the connection badge. */
 .embed .bar { padding: 8px 10px 0; background: none; border: 0; }
 .embed .brandline, .embed .filter, .embed .rowname, .embed #preset-group, .embed #clear-btn, .embed .lower { display: none; }
-.embed .row { display: block; margin: 0; padding: 0; border: 0; }
+.embed .viewline { display: block; margin: 0; padding: 0; border: 0; }
 /* The side padding belongs to the diagram's scroll box and to the outcome line,
    so a diagram that does not fit scrolls from edge to edge of the embed. */
 .embed main { padding: 8px 8px 0; gap: 8px; }

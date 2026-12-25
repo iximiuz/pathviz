@@ -262,6 +262,11 @@ func TestIPStory(t *testing.T) {
 	if s := js[0].IP; s.Verdict != VerdictStopped || s.StoppedHook != "INPUT" || s.StoppedStage != "filter" {
 		t.Fatalf("dropped: %+v", s)
 	}
+	// Dropped by the security stage, which comes after nat in INPUT.
+	js = track(nil, hops(t, now, pkt, append(inputPath[:7:7], "l3:security/INPUT in=eth0")...))
+	if s := js[0].IP; s.Verdict != VerdictStopped || s.StoppedHook != "INPUT" || s.StoppedStage != "security" {
+		t.Fatalf("dropped by security: %+v", s)
+	}
 	// Left PREROUTING and was never seen again.
 	js = track(nil, hops(t, now, pkt, inputPath[:4]...))
 	if s := js[0].IP; s.Verdict != VerdictStopped || s.StoppedStage != "routing" {
@@ -508,6 +513,15 @@ func TestRules(t *testing.T) {
 		}
 		if !strings.HasPrefix(r[layer], "# [static]") || !strings.Contains(r[layer], "delete table") {
 			t.Errorf("the %s rules must replace their table", layer)
+		}
+	}
+	// The security stage is probed in three hooks only, and after nat in INPUT.
+	if n := strings.Count(r[L3], `prefix "l3:security/`); n != 3 {
+		t.Errorf("%d security probes", n)
+	}
+	for _, want := range []string{"hook input priority 149;", "hook forward priority 49;", "hook output priority 49;"} {
+		if !strings.Contains(r[L3], want) {
+			t.Errorf("the l3 rules lack %q", want)
 		}
 	}
 	// The ingress probes have nothing to select with a filter on the output device.

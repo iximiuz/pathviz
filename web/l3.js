@@ -1,11 +1,15 @@
 // The IP hooks (L3): the five netfilter hooks with their classic stages, the
 // interfaces around them, and the processes behind the sockets.
 
-import { $, el, embed, listParam, playback, reducedMotion, store, svgButton, tracedTag, procKey, clock, micros, emptyFilter, filterHas } from './core.js';
+import { $, el, embed, listParam, playback, reducedMotion, store, svgButton, tracedTag, procKey, clock, micros, emptyFilter, filterHas, stagesOf, stageShown, chipWidth, chipOffsets } from './core.js';
 
 // The page calls ctx to learn the look that is on and to change the filter.
 let ctx = null;
 const hooksOnly = () => ctx.sub() === 'hooks';
+// withSecurity tells whether the diagram needs room for the security chips.
+const withSecurity = () => ctx.stages().includes('security');
+// hiddenStop tells whether the packet was stopped in a stage that is not drawn.
+const hiddenStop = (j) => j.verdict === 'stopped' && j.stoppedStage !== 'routing' && !hooksOnly() && !ctx.stages().includes(j.stoppedStage);
 
 // Which cards to draw (?ifaces= and ?procs=). Null means all of them.
 const cards = { ifaces: listParam('ifaces'), procs: listParam('procs') };
@@ -14,6 +18,7 @@ const cards = { ifaces: listParam('ifaces'), procs: listParam('procs') };
 const S = {
   hookEls: {},           // hooks-only look: hook name -> { el, pos }
   chips: {},             // "HOOK/stage" -> { el, pos }
+  rows: {},              // hook name -> the middle and the corner of its box of chips
   nodeEls: {},           // node name -> element
   nics: { in: {}, out: {} },  // interface name -> { el, wire }
   procs: {},             // pid -> { el, cx, cy }
@@ -35,13 +40,18 @@ const WIDE_MIN = 1100, WIDE_FULL = 1540;
 // The widths that never change: two interface cards, three hook boxes, the side
 // margins. The rest of the width is the connecting lines.
 const WIDE_FIXED = 846, WIDE_LINES = 694;
+// The security chips make the FORWARD box wider, and the INPUT and OUTPUT
+// boxes higher.
+const FWD_W = 162, SECURITY_W = 87, SECURITY_H = 40;
+const wideMin = (security) => WIDE_MIN + (security ? SECURITY_W : 0);
 
 // nicCount is how many interface cards a column has, and nicMore tells whether
 // a note about the ones that do not fit follows them: the socket bar must stay
 // below both.
-function wideLayout(avail, hooksOnly, nicCount, nicMore) {
-  const W = Math.round(Math.max(WIDE_MIN, Math.min(WIDE_FULL, avail)));
-  const g = (W - WIDE_FIXED) / WIDE_LINES; // 1 at full width
+function wideLayout(avail, hooksOnly, security, nicCount, nicMore) {
+  const W = Math.round(Math.max(wideMin(security), Math.min(WIDE_FULL, avail)));
+  const fwdW = FWD_W + (security ? SECURITY_W : 0), down = security ? SECURITY_H : 0;
+  const g = (W - WIDE_FIXED - (fwdW - FWD_W)) / WIDE_LINES; // 1 at full width (less with the security chips)
   let x = 10;
   const step = (px) => { x = Math.round(x + px); return x; };
   const cardL = x + 65; step(130);
@@ -49,7 +59,7 @@ function wideLayout(avail, hooksOnly, nicCount, nicMore) {
   const inX = step(35 * g);
   const preL = step(99 * g); step(242);
   const route1 = step(89 * g);
-  const fwdL = step(109 * g); step(162);
+  const fwdL = step(109 * g); step(fwdW);
   const merge = step(109 * g);
   const postL = step(59 * g); step(162);
   const out = step(89 * g);
@@ -60,12 +70,12 @@ function wideLayout(avail, hooksOnly, nicCount, nicMore) {
   // Without the stage chips, the INPUT and OUTPUT boxes need much less height.
   const boxY = hooksOnly ? 160 : 205;
   const nicBottom = 70 + (Math.max(nicCount, 1) - 1) * 42 + 17 + (nicMore ? 22 : 0);
-  const sockY = Math.max(hooksOnly ? 246 : 345, nicBottom + 16);
+  const sockY = Math.max(hooksOnly ? 246 : 345 + down, nicBottom + 16);
   // The second routing decision sits in the middle of the line from the
   // sockets up to OUTPUT, however far down the cards push the sockets.
-  const route2Y = Math.round(((hooksOnly ? 182 : 294) + sockY) / 2);
-  const arrows = [[route1, 112, 90], [route1, hooksOnly ? mid(182, sockY) : 306, 90], [merge, 106, -90], [mid(busL, busR), 8, 180]];
-  for (const [from, to] of [[inX, preL], [route1, fwdL], [fwdL + 162, merge], [postL + 162, out]]) {
+  const route2Y = Math.round(((hooksOnly ? 182 : 294 + down) + sockY) / 2);
+  const arrows = [[route1, 112, 90], [route1, hooksOnly ? mid(182, sockY) : 306 + down, 90], [merge, 106, -90], [mid(busL, busR), 8, 180]];
+  for (const [from, to] of [[inX, preL], [route1, fwdL], [fwdL + fwdW, merge], [postL + 162, out]]) {
     if (to - from >= 44) arrows.push([mid(from, to), 70, 0]);
   }
   const roomAtRoute1 = fwdL - (preL + 242);
@@ -83,12 +93,12 @@ function wideLayout(avail, hooksOnly, nicCount, nicMore) {
       FORWARD: { x: fwdL + 41, y: 70, dx: 80, dy: 0, entry: 'route1', exit: 'merge' },
       POSTROUTING: { x: postL + 41, y: 70, dx: 80, dy: 0, entry: 'merge', exit: 'out' },
       INPUT: { x: route1, y: 160, dx: 0, dy: 40, entry: 'route1', exit: 'procIn' },
-      OUTPUT: { x: merge, y: 270, dx: 0, dy: -38, entry: 'route2', exit: 'merge' },
+      OUTPUT: { x: merge, y: 270 + down, dx: 0, dy: -38, entry: 'route2', exit: 'merge' },
     },
     chip: { w: 62, h: 24 },
     // In the hooks-only view, every hook is one box.
     hookBox: { w: 150, h: 44 },
-    hookCenter: { PREROUTING: [preL + 121, 70], FORWARD: [fwdL + 81, 70], POSTROUTING: [postL + 81, 70], INPUT: [route1, boxY], OUTPUT: [merge, boxY] },
+    hookCenter: { PREROUTING: [preL + 121, 70], FORWARD: [fwdL + fwdW / 2, 70], POSTROUTING: [postL + 81, 70], INPUT: [route1, boxY], OUTPUT: [merge, boxY] },
     nic: { w: 130, h: 34, max: 7 },
     // The loopback line leaves the "out" side and re-enters on the "in" side.
     loop: [[busR, 70], [busR, 8], [busL, 8], [busL, 70]],
@@ -122,10 +132,11 @@ function wideLayout(avail, hooksOnly, nicCount, nicMore) {
 // above the natural width goes into the connecting lines. This is how the
 // diagram fills a place that is wider than its natural shape (an iframe of a
 // fixed height) instead of leaving blank space on its sides.
-function compactLayout(hooksOnly, width) {
+function compactLayout(hooksOnly, security, width) {
   const X = hooksOnly
     ? { in: 28, route1: 232, merge: 436, out: 640 }
-    : { in: 30, route1: 284, merge: 495, out: 710 };
+    : security ? { in: 30, route1: 284, merge: 545, out: 760 } : { in: 30, route1: 284, merge: 495, out: 710 };
+  const down = security ? 38 : 0;
   const naturalWidth = X.out - X.in + 112;
   const extra = Math.max(0, Math.round((width || 0) - naturalWidth));
   if (extra) {
@@ -137,7 +148,7 @@ function compactLayout(hooksOnly, width) {
   const center = (a, b) => Math.round((a + b) / 2);
   const Y = hooksOnly
     ? { box: 236, route2: 286, sock: 316 }
-    : { box: 286, route2: 402, sock: 428 };
+    : { box: 286, route2: 402 + down, sock: 428 + down };
   const nic = { w: 104, h: 34, max: 3 };
   // The outermost cards sit right above the "in" and "out" nodes.
   const left = X.in - nic.w / 2 - 4, right = X.out + nic.w / 2 + 4;
@@ -156,10 +167,10 @@ function compactLayout(hooksOnly, width) {
     hooks: {
       // The chips of a hook are centered between the nodes around it.
       PREROUTING: { x: center(X.in, X.route1) - 58, y: 160, dx: 58, dy: 0, entry: 'in', exit: 'route1' },
-      FORWARD: { x: center(X.route1, X.merge) - 29, y: 160, dx: 58, dy: 0, entry: 'route1', exit: 'merge' },
+      FORWARD: { x: center(X.route1, X.merge) - (security ? 67 : 29), y: 160, dx: 58, dy: 0, entry: 'route1', exit: 'merge' },
       POSTROUTING: { x: center(X.merge, X.out) - 29, y: 160, dx: 58, dy: 0, entry: 'merge', exit: 'out' },
       INPUT: { x: X.route1, y: 246, dx: 0, dy: 38, entry: 'route1', exit: 'procIn' },
-      OUTPUT: { x: X.merge, y: 354, dx: 0, dy: -36, entry: 'route2', exit: 'merge' },
+      OUTPUT: { x: X.merge, y: 354 + down, dx: 0, dy: -36, entry: 'route2', exit: 'merge' },
     },
     chip: { w: 52, h: 24 },
     hookBox: { w: 124, h: 40 },
@@ -175,7 +186,7 @@ function compactLayout(hooksOnly, width) {
     loopLabel: { x: mid, y: 99, text: 'loopback' },
     arrows: hooksOnly
       ? [[X.route1, 198, 90], [X.route1, 290, 90], [X.merge, 196, -90], [mid + 60, 106, 180]]
-      : [[X.route1, 202, 90], [X.route1, 394, 90], [X.merge, 200, -90], [mid + 60, 106, 180]],
+      : [[X.route1, 202, 90], [X.route1, 394 + down, 90], [X.merge, 200, -90], [mid + 60, 106, 180]],
     routeLabels: { route1: [0, -19, 'middle', 'routing'], route2: [17, 4, 'start', 'routing'] },
     sock: { x: left + 4, w: sockW, y: Y.sock, h: 22, mid: Y.sock + 11 },
     proc: { x0: left + 4, y0: Y.sock + 40, w: Math.floor((sockW - 30) / 4), h: 46, gap: 10, rowStep: 56, perRow: 4, max: 8 },
@@ -203,11 +214,11 @@ function compactLayout(hooksOnly, width) {
 // gets, the view, and the number of interface cards and processes.
 // diagramHeight is Infinity when the page is free to grow (the full view).
 let diagramWidth = WIDE_FULL, diagramHeight = Infinity;
-let G = wideLayout(WIDE_FULL, false, 1, false);
+let G = wideLayout(WIDE_FULL, false, false, 1, false);
 
-function pickLayout(hooksOnly, nicCount, procCount, nicMore) {
-  if (diagramWidth >= WIDE_MIN) return wideLayout(diagramWidth, hooksOnly, nicCount, nicMore);
-  const base = compactLayout(hooksOnly, 0);
+function pickLayout(hooksOnly, security, nicCount, procCount, nicMore) {
+  if (diagramWidth >= wideMin(security)) return wideLayout(diagramWidth, hooksOnly, security, nicCount, nicMore);
+  const base = compactLayout(hooksOnly, security, 0);
   if (!Number.isFinite(diagramHeight) || diagramHeight <= 0) return base;
   // The box has a fixed height. When the diagram at its natural shape would
   // be limited by that height, lay it out wider, so that it fills the width too.
@@ -216,7 +227,7 @@ function pickLayout(hooksOnly, nicCount, procCount, nicMore) {
   if (fit < base.viewW * 1.03) return base;
   // Steps of 8 units keep a slow resize from rebuilding the diagram all the time.
   const width = Math.min(Math.round(fit / 8) * 8, Math.round(base.viewW * 1.6));
-  return compactLayout(hooksOnly, base.naturalWidth + (width - base.viewW));
+  return compactLayout(hooksOnly, security, base.naturalWidth + (width - base.viewW));
 }
 
 // diagramBottom is the y coordinate where a diagram that draws that many
@@ -291,9 +302,10 @@ const stageLabel = (hook, stage) => (hooksOnly() ? hook : `${stage}/${hook}`);
 function buildDiagram() {
   const svg = $('#diagram');
   svg.replaceChildren();
-  G = pickLayout(hooksOnly(), ...layoutCounts());
+  G = pickLayout(hooksOnly(), withSecurity(), ...layoutCounts());
   svg.classList.toggle('compact', G.compact);
   S.chips = {};
+  S.rows = {};
   S.nodeEls = {};
   S.nics = { in: {}, out: {} };
   S.procs = {};
@@ -432,8 +444,13 @@ function buildDiagram() {
   for (const hook of store.hooks) {
     const lay = G.hooks[hook.name];
     if (!lay) continue;
-    if (hooksOnly()) {
-      const [cx, cy] = G.hookCenter[hook.name];
+    const stages = stagesOf(hook.name, ctx.stages());
+    // A row or a column of chips sits in the middle of the room it has when all
+    // the classic stages (and security, if it is on) are drawn.
+    const room = hook.stages.filter((s) => !s.optional || withSecurity()).length;
+    const center = hooksOnly() || lay.dx ? G.hookCenter[hook.name] : [lay.x, lay.y + lay.dy * (room - 1) / 2];
+    if (!stages.length) {
+      const [cx, cy] = center;
       const g = el('g', { class: 'hook' });
       g.append(
         el('rect', { x: cx - G.hookBox.w / 2, y: cy - G.hookBox.h / 2, width: G.hookBox.w, height: G.hookBox.h, rx: 10 }),
@@ -444,10 +461,16 @@ function buildDiagram() {
       S.hookEls[hook.name] = { el: g, pos: [cx, cy] };
       continue;
     }
-    const n = hook.stages.length;
-    const x1 = lay.x + lay.dx * (n - 1), y1 = lay.y + lay.dy * (n - 1);
-    const left = Math.min(lay.x, x1) - chipW / 2 - 10, right = Math.max(lay.x, x1) + chipW / 2 + 10;
-    const top = Math.min(lay.y, y1) - chipH / 2 - 12, bottom = Math.max(lay.y, y1) + chipH / 2 + 12;
+    const n = stages.length;
+    const widths = stages.map((s) => chipWidth(s, chipW));
+    const along = lay.dx ? chipOffsets(widths, lay.dx - chipW) : widths.map(() => 0);
+    const rowW = lay.dx ? along[n - 1] + (widths[0] + widths[n - 1]) / 2 : Math.max(...widths);
+    const x0 = lay.dx ? center[0] - rowW / 2 + widths[0] / 2 : center[0];
+    const y0 = center[1] - lay.dy * (n - 1) / 2;
+    const left = center[0] - rowW / 2 - 10, right = center[0] + rowW / 2 + 10;
+    const halfH = Math.abs(lay.dy) * (n - 1) / 2 + chipH / 2 + 12;
+    const top = center[1] - halfH, bottom = center[1] + halfH;
+    S.rows[hook.name] = { pos: center, corner: [right - 3, top + 3] };
     svg.append(el('rect', { class: 'hookbox', x: left, y: top, width: right - left, height: bottom - top, rx: 10 }));
     if (lay.dx) {
       svg.append(el('text', { class: 'hookname', x: (left + right) / 2, y: bottom + 17, 'text-anchor': 'middle' }, hook.name));
@@ -456,16 +479,16 @@ function buildDiagram() {
     } else {
       svg.append(el('text', { class: 'hookname', x: right + 10, y: (top + bottom) / 2 + 4 }, hook.name));
     }
-    hook.stages.forEach((stage, i) => {
-      const cx = lay.x + lay.dx * i, cy = lay.y + lay.dy * i;
+    stages.forEach((stage, i) => {
+      const cx = x0 + along[i], w = widths[i], cy = y0 + lay.dy * i;
       const g = el('g', { class: 'chip' });
       g.append(
-        el('rect', { x: cx - chipW / 2, y: cy - chipH / 2, width: chipW, height: chipH, rx: chipH / 2 }),
-        el('text', { x: cx, y: cy + 4, 'text-anchor': 'middle' }, stage.name),
+        el('rect', { x: cx - w / 2, y: cy - chipH / 2, width: w, height: chipH, rx: chipH / 2 }),
+        el('text', { x: cx, y: cy + 4, 'text-anchor': 'middle' }, stage),
         el('title'),
       );
       svg.append(g);
-      S.chips[`${hook.name}/${stage.name}`] = { el: g, pos: [cx, cy] };
+      S.chips[`${hook.name}/${stage}`] = { el: g, pos: [cx, cy], w };
     });
   }
 
@@ -542,7 +565,7 @@ function waypoints(j) {
       boxPoint = null;
     }
     prevHop = hop;
-    if (hooksOnly()) {
+    if (S.hookEls[hop.hook]) {
       box(hop);
       // A hook whose stage rewrote the packet (NAT) is marked like that stage.
       if (hop.rewrote && boxPoint && !boxPoint.cls.includes('rewrote')) boxPoint.cls += ' rewrote';
@@ -555,13 +578,22 @@ function waypoints(j) {
       return;
     }
     const chip = S.chips[`${hop.hook}/${hop.stage}`];
-    if (!chip) return;
     const last = i === j.hops.length - 1;
+    if (!chip) {
+      // The packet was stopped in a stage that is not drawn: the mark sits at
+      // the last chip before it, or at the box when there is none.
+      const row = S.rows[hop.hook], before = pts[pts.length - 1];
+      if (last && j.verdict === 'stopped' && row && !(before && before.chip)) {
+        push(row.pos);
+        pts[pts.length - 1].mark = row.corner;
+      }
+      return;
+    }
     let cls = 'lit';
     if (hop.rewrote) cls += ' rewrote';
     if (last && j.verdict === 'stopped') cls += ' stopped';
     push(chip.pos, chip.el, cls);
-    pts[pts.length - 1].chip = true;
+    pts[pts.length - 1].chip = chip.w;
     chip.el.querySelector('title').textContent = `${hop.src} to ${hop.dst}`;
   });
 
@@ -638,7 +670,7 @@ function show(j, animate) {
     if (p.stop) {
       const mark = $('#stopmark');
       // On a chip, the mark sits at the end the packet did not get past.
-      const [mx, my] = p.mark || (p.chip ? [p.x + G.chip.w / 2 + 2, p.y - G.chip.h / 2 + 2] : [p.x + 18, p.y - 18]);
+      const [mx, my] = p.mark || (p.chip ? [p.x + p.chip / 2 + 2, p.y - G.chip.h / 2 + 2] : [p.x + 18, p.y - 18]);
       mark.setAttribute('transform', `translate(${mx} ${my})`);
       mark.setAttribute('visibility', 'visible');
     }
@@ -689,7 +721,8 @@ function verdictSentence(j) {
   if (hooksOnly()) {
     return [`Stopped in ${j.stoppedHook}.`, 'The packet entered this hook and was not seen after it. A rule in it dropped, rejected, or queued the packet.'];
   }
-  return [`Stopped in ${j.stoppedStage}/${j.stoppedHook}.`, 'The packet entered this stage and was not seen after it. A rule at this point dropped, rejected, or queued it.'];
+  const hidden = hiddenStop(j) ? ` The diagram does not show this stage${embed ? '' : ' (the Stages menu adds it)'}.` : '';
+  return [`Stopped in ${j.stoppedStage}/${j.stoppedHook}.`, `The packet entered this stage and was not seen after it. A rule at this point dropped, rejected, or queued it.${hidden}`];
 }
 
 function verdict(j) {
@@ -718,6 +751,13 @@ function hopCells(hop, prev, out) {
   ];
 }
 
+// shownOf are the hops at the places that are drawn. A packet that only hidden
+// stages saw is still listed with what it has.
+function shownOf(j) {
+  const hops = j.hops.filter((h) => stageShown(h, ctx.stages()));
+  return hops.length ? hops : j.hops;
+}
+
 // detail lists what every stage (or every hook) saw of the packet.
 function detail(j) {
   const byHook = hooksOnly();
@@ -732,13 +772,14 @@ function detail(j) {
   const stopped = j.verdict === 'stopped';
   if (!byHook) {
     let prev = null;
-    j.hops.forEach((hop, i) => {
+    const hops = shownOf(j);
+    hops.forEach((hop, i) => {
       const row = { cells: [[hop.exit ? `left ${hop.hook}` : `${hop.stage}/${hop.hook}`, 'mono wrap'], ...hopCells(hop, prev, hop.pout || hop.out)], cls: '', notes: [] };
       if (hop.exit) row.cls += ' exit';
       if (hop.rewrote) { row.cls += ' rewrote'; row.notes.push(`This stage rewrote the ${hop.rewrote}.`); }
-      if (i === j.hops.length - 1 && stopped) {
+      if (i === hops.length - 1 && stopped) {
         row.cls += ' stopped';
-        row.notes.push(j.stoppedStage === 'routing' ? 'The packet was not seen after this point.' : 'The packet did not leave this stage.');
+        row.notes.push(j.stoppedStage === 'routing' ? 'The packet was not seen after this point.' : hiddenStop(j) ? `The packet did not leave ${j.stoppedStage}/${j.stoppedHook}, which comes later and is not shown.` : 'The packet did not leave this stage.');
       }
       d.rows.push(row);
       prev = hop;
@@ -792,8 +833,8 @@ export default {
   layer: 'l3',
   about: 'The netfilter hooks of the IP layer, with the raw, mangle, nat, and filter stages inside them.',
   subs: [{ id: 'stages', label: 'Stages' }, { id: 'hooks', label: 'Hooks only' }],
-  // The stages inside the hooks are a detail that can be switched off.
-  level: { label: 'Stages', on: 'stages', off: 'hooks', about: 'The raw, mangle, nat, and filter stages inside the hooks, in the diagram and in the table' },
+  // The stages inside the hooks can be picked one by one (see stagesMenu).
+  stages: true,
   panels: [{ id: 'packets', label: 'Packets' }, { id: 'details', label: 'Path' }],
   aria: 'Netfilter hooks and the path of the selected packet',
   init(context) { ctx = context; },
@@ -804,12 +845,15 @@ export default {
   resize(width, height) {
     diagramWidth = width;
     diagramHeight = height;
-    return store.hooks.length > 0 && pickLayout(hooksOnly(), ...layoutCounts()).key !== G.key;
+    return store.hooks.length > 0 && pickLayout(hooksOnly(), withSecurity(), ...layoutCounts()).key !== G.key;
   },
   build: buildDiagram,
   show,
   verdict,
   detail,
   blocks,
-  packetHops: (j) => j.hopIndexes,
+  packetHops(j) {
+    const shown = shownOf(j);
+    return j.hopIndexes.filter((i) => shown.includes(j.j.hops[i]));
+  },
 };

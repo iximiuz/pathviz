@@ -5,7 +5,7 @@
 
 import {
   $, html, params, listParam, setParam, embed, store, emptyFilter, api, apiPath, post, getToken, keepToken,
-  playback, SPEED_STEPS, spaceLabel, procKey, journeyMatches, sameFilter, filterHas, filterWith, filterWithout, describeFilter,
+  playback, SPEED_STEPS, spaceLabel, procKey, journeyMatches, sameFilter, filterHas, allStages, classicStages, filterWith, filterWithout, describeFilter,
 } from './core.js';
 import l3 from './l3.js';
 import l2 from './l2.js';
@@ -39,7 +39,9 @@ const urlPanels = (() => {
 
 const state = {
   view: VIEWS.find((v) => v.id === params.get('mode')) || l3,
-  // subs is the look of every layer that has several.
+  // subs is the look of every layer that has several. For the views with the
+  // stages of the IP hooks it is 'stages' (the classic ones), 'hooks' (none), or
+  // the list of the stages that are switched on.
   subs: { l3: 'stages', l2: 'topology', all: 'hooks', ...saved.subs },
   // layers are the layers of the combined view.
   layers: saved.layers || ALL_LAYERS,
@@ -71,6 +73,7 @@ const state = {
 for (const ns of Object.values(state.off)) { delete ns.devices; delete ns.procs; }
 if (params.get('detail') === 'hooks') state.subs.l3 = 'hooks';
 if (params.get('sub') && state.view.subs.some((s) => s.id === params.get('sub'))) state.subs[state.view.id] = params.get('sub');
+if (listParam('stages') && state.view.stages) state.subs[state.view.id] = listParam('stages');
 if (listParam('layers')) state.layers = ALL_LAYERS.filter((l) => listParam('layers').includes(l));
 if (!state.layers.length) state.layers = ALL_LAYERS;
 
@@ -111,12 +114,19 @@ function setOff(kinds) {
 
 const svg = $('#diagram');
 const view = () => state.view;
-const sub = () => state.subs[view().id] || '';
+// stagesOn are the stages of the IP hooks that the view on shows.
+function stagesOn() {
+  const look = state.subs[view().id];
+  if (!view().stages || look === 'hooks') return [];
+  return Array.isArray(look) ? allStages().filter((s) => look.includes(s)) : classicStages();
+}
+const sub = () => (view().stages ? (stagesOn().length ? 'stages' : 'hooks') : state.subs[view().id] || '');
 
 // The views call back through this.
 const ctx = {
   svg,
   sub,
+  stages: stagesOn,
   layers: () => state.layers.filter((l) => store.layers.includes(l)),
   filter: () => state.filter,
   // pick traces exactly the clicked thing: it replaces the whole filter.
@@ -161,7 +171,7 @@ function chrome() {
   }));
 
   // The looks of a view are a switch of their own (two diagrams of the bridge),
-  // or a level of detail: then they are a button among the things to show.
+  // or the stages to show: then they are a menu (see stagesMenu).
   const pickSub = (id) => {
     state.subs[v.id] = id;
     setParam('sub', id === v.subs[0].id ? null : id);
@@ -169,10 +179,8 @@ function chrome() {
     chrome();
     relist();
   };
-  $('#sub-group').hidden = v.subs.length === 0 || !!v.level || embed;
-  $('#sub-switch').replaceChildren(...(v.level ? [] : v.subs).map((s) => switchButton(s.label, s.id === sub(), () => pickSub(s.id))));
-  $('#detail-switch').replaceChildren(...(v.level ? [switchButton(v.level.label, sub() === v.level.on, () => pickSub(sub() === v.level.on ? v.level.off : v.level.on), v.level.about)] : []));
-
+  $('#sub-group').hidden = v.subs.length === 0 || !!v.stages || embed;
+  $('#sub-switch').replaceChildren(...(v.stages ? [] : v.subs).map((s) => switchButton(s.label, s.id === sub(), () => pickSub(s.id))));
   $('#layer-group').hidden = !v.layered || embed;
   $('#layer-switch').replaceChildren(...ALL_LAYERS.filter((l) => store.layers.includes(l) || !store.layers.length).reverse().map((l) => switchButton(l.toUpperCase(), state.layers.includes(l), () => {
     const next = state.layers.includes(l) ? state.layers.filter((x) => x !== l) : ALL_LAYERS.filter((x) => x === l || state.layers.includes(x));
@@ -217,6 +225,7 @@ function setMode(id) {
   state.view = VIEWS.find((v) => v.id === id) || l3;
   setParam('mode', state.view === l3 ? null : state.view.id);
   setParam('sub', null);
+  setParam('stages', null);
   chrome();
   relist();
 }
@@ -265,48 +274,87 @@ function fillSelect(sel, options, value) {
   sel.value = value;
 }
 
+// stagesMenu is the menu of the stages of the IP hooks. It works like the menus
+// of the blocks, with one more button: the classic stages are what most people
+// want to see, and the security one is for those who ask for it.
+function stagesMenu() {
+  const names = allStages();
+  if (!view().stages || !names.length) return null;
+  const classic = classicStages();
+  const on = stagesOn();
+  const set = (off) => {
+    const next = names.filter((s) => !off.includes(s));
+    const same = (list) => next.length === list.length && next.every((s) => list.includes(s));
+    const look = !next.length ? 'hooks' : same(classic) ? 'stages' : next;
+    state.subs[view().id] = look;
+    const usual = look === view().subs[0].id;
+    setParam('sub', usual || Array.isArray(look) ? null : look);
+    setParam('stages', Array.isArray(look) ? look.join(',') : null);
+    save();
+    chrome();
+    const id = state.selected && state.selected.id;
+    relist();
+    // The same packet stays on view.
+    const kept = state.items.find((x) => x.id === id);
+    if (kept) select(kept, false);
+  };
+  return {
+    id: 'stages', label: 'Stages', set,
+    items: names.map((s) => ({ key: s, label: s, note: classic.includes(s) ? '' : 'SELinux and similar' })),
+    off: names.filter((s) => !on.includes(s)),
+    // The usual choice of the view is not marked as a partial one.
+    usual: state.subs[view().id] === view().subs[0].id,
+    more: [['Classic', names.filter((s) => !classic.includes(s))]],
+  };
+}
+
 // showBlocks draws the menus of the blocks that can be taken out of the diagram:
 // a list of checkboxes per kind. It changes what is drawn and not what is traced.
 function showBlocks() {
   const box = $('#block-switch');
-  const blocks = view().blocks && !embed ? view().blocks() : [];
+  const blocks = embed ? [] : [stagesMenu(), ...(view().blocks ? view().blocks() : [])].filter(Boolean);
   for (const menu of [...box.children]) {
     if (!blocks.some((b) => b.id === menu.dataset.kind)) menu.remove();
   }
-  for (const b of blocks) {
+  for (const [at, b] of blocks.entries()) {
     let menu = box.querySelector(`[data-kind="${b.id}"]`);
     if (!menu) {
       menu = html('details', { class: 'menu', 'data-kind': b.id }, html('summary', {}), html('div', { class: 'menu-list' }));
-      box.append(menu);
+      box.insertBefore(menu, box.children[at] || null);
     }
-    const off = offKeys(b.id);
+    const off = b.off || offKeys(b.id);
     const on = b.items.filter((i) => !off.includes(i.key)).length;
     const summary = menu.querySelector('summary');
-    summary.textContent = on === b.items.length ? b.label : `${b.label} ${on}/${b.items.length}`;
-    summary.classList.toggle('partly', on < b.items.length);
+    summary.textContent = on === b.items.length || b.id === 'stages' ? b.label : `${b.label} ${on}/${b.items.length}`;
+    summary.classList.toggle('partly', on < b.items.length && !b.usual);
     const key = JSON.stringify([b.items, off]);
     if (menu.dataset.key === key) continue;
     menu.dataset.key = key;
-    const set = (keys) => {
+    const set = b.set || ((keys) => {
       setOff({ ...(state.off[store.netns] || {})[state.view.id], [b.id]: keys });
       dropPreset();
       save();
       showBlocks();
       rebuild(false);
-    };
+    });
     const all = html('button', { type: 'button' }, 'All');
     all.addEventListener('click', () => set([]));
     const none = html('button', { type: 'button' }, 'None');
     none.addEventListener('click', () => set(b.items.map((i) => i.key)));
+    const more = (b.more || []).map(([label, keys]) => {
+      const pick = html('button', { type: 'button' }, label);
+      pick.addEventListener('click', () => set(keys));
+      return pick;
+    });
     const rows = b.items.map((i) => {
       const check = html('input', { type: 'checkbox' });
       check.checked = !off.includes(i.key);
       // The keys of the things that are gone stay off: they may come back.
-      check.addEventListener('change', () => set(check.checked ? offKeys(b.id).filter((k) => k !== i.key) : [...offKeys(b.id), i.key]));
+      check.addEventListener('change', () => set(check.checked ? off.filter((k) => k !== i.key) : [...off, i.key]));
       return html('label', {}, check, html('span', { class: 'mono' }, i.label), i.note ? html('span', { class: 'muted' }, i.note) : null);
     });
     menu.querySelector('.menu-list').replaceChildren(
-      html('div', { class: 'menu-all' }, all, none),
+      html('div', { class: 'menu-all' }, ...more, all, none),
       ...(rows.length ? rows : [html('p', { class: 'muted' }, 'Nothing here yet.')]),
     );
   }
@@ -315,7 +363,8 @@ function showBlocks() {
 // An open menu closes on a click outside of it and on Escape.
 document.addEventListener('click', (e) => {
   for (const menu of document.querySelectorAll('details.menu[open]')) {
-    if (!menu.contains(e.target)) menu.open = false;
+    // The buttons of a menu redraw it, so the clicked one may be gone by now.
+    if (!e.composedPath().includes(menu)) menu.open = false;
   }
 });
 document.addEventListener('keydown', (e) => {

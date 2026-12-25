@@ -9,6 +9,9 @@ export const $ = (sel) => document.querySelector(sel);
 //   ?sub=<name>         the look of the layer: stages or hooks for l3 and all,
 //                       topology or hooks for l2 (?detail=hooks still means
 //                       l3 hooks)
+//   ?stages=raw,filter  the stages of the IP hooks to draw (l3 and all): any of
+//                       raw, mangle, nat, filter, security. An empty list is
+//                       the look "hooks"
 //   ?layers=l2,l3       the layers of the combined view
 //   ?netns=<name>       the network namespace to watch
 //   ?bridges=br0,br1    only these bridges (l2)
@@ -73,6 +76,39 @@ export const store = {
 };
 
 export function emptyFilter() { return { protos: [], ifaces: [], macs: [], ips: [], ports: [] }; }
+
+// ---- Stages --------------------------------------------------------------------
+
+// allStages are the names of the stages of the IP hooks, and classicStages the
+// ones without the optional ones (security).
+const stageNames = (keep) => [...new Set(store.hooks.flatMap((h) => h.stages.filter(keep).map((s) => s.name)))];
+export const allStages = () => stageNames(() => true);
+export const classicStages = () => stageNames((s) => !s.optional);
+
+// stagesOf are the names of the stages of an IP hook to draw, out of the ones
+// that are switched on. A hook without any is drawn as a plain box.
+export function stagesOf(name, on) {
+  const hook = store.hooks.find((h) => h.name === name);
+  return hook ? hook.stages.map((s) => s.name).filter((s) => on.includes(s)) : [];
+}
+
+// stageShown tells whether a hop is at a place that is drawn: every stage is
+// probed, and the ones that are switched off are left out.
+export const stageShown = (h, on) => h.layer !== 'l3' || h.exit || !on.length || on.includes(h.stage);
+
+// chipWidth is the width of the chip of a stage: a long name needs more than
+// the usual width.
+export const chipWidth = (name, usual) => Math.max(usual, Math.ceil(name.length * 7.3) + 10);
+
+// chipOffsets are the centers of a row of chips with the same gap between
+// them, counted from the center of the first one.
+export function chipOffsets(widths, gap) {
+  let at = 0;
+  return widths.map((w, i) => {
+    if (i) at += widths[i - 1] / 2 + gap + w / 2;
+    return at;
+  });
+}
 
 // apiPath adds the watched namespace to a path of the API.
 export function apiPath(path, netns = store.netns) {

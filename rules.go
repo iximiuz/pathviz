@@ -70,7 +70,25 @@ var packetKeys = []struct{ set, guard, key string }{
 type Stage struct {
 	Name     string `json:"name"`
 	Priority int    `json:"priority"`
+	// Optional stages are probed like the others, but the page draws them only
+	// when asked to.
+	Optional bool `json:"optional,omitempty"`
 }
+
+// security is the table of the mandatory access control rules (SECMARK). Few
+// machines use it, so it is optional. It is still probed: otherwise a drop in
+// it would look like a drop in the stage right before it.
+//
+// Its priority depends on who made the chain: iptables-nft uses 150, and the
+// legacy iptables and the "security" keyword of nftables use 50. The probe at
+// 50 serves both where no other stage is in between (FORWARD and OUTPUT). In
+// INPUT, nat (100) is, and the stage is where iptables-nft puts it: a drop at
+// priority 50 looks like one in filter there.
+func security(priority int) Stage {
+	return Stage{Name: "security", Priority: priority, Optional: true}
+}
+
+func stage(name string, priority int) Stage { return Stage{Name: name, Priority: priority} }
 
 // Hook is one netfilter hook with its stages in traversal order.
 type Hook struct {
@@ -79,13 +97,13 @@ type Hook struct {
 }
 
 // Hooks lists the IP hooks and the stages iptables users know, in traversal
-// order. The priorities are the ones the kernel uses for the iptables tables.
+// order. The priorities are the ones of the iptables tables.
 var Hooks = []Hook{
-	{"PREROUTING", []Stage{{"raw", -300}, {"mangle", -150}, {"nat", -100}}},
-	{"INPUT", []Stage{{"mangle", -150}, {"filter", 0}, {"nat", 100}}},
-	{"FORWARD", []Stage{{"mangle", -150}, {"filter", 0}}},
-	{"OUTPUT", []Stage{{"raw", -300}, {"mangle", -150}, {"nat", -100}, {"filter", 0}}},
-	{"POSTROUTING", []Stage{{"mangle", -150}, {"nat", 100}}},
+	{"PREROUTING", []Stage{stage("raw", -300), stage("mangle", -150), stage("nat", -100)}},
+	{"INPUT", []Stage{stage("mangle", -150), stage("filter", 0), stage("nat", 100), security(150)}},
+	{"FORWARD", []Stage{stage("mangle", -150), stage("filter", 0), security(50)}},
+	{"OUTPUT", []Stage{stage("raw", -300), stage("mangle", -150), stage("nat", -100), stage("filter", 0), security(50)}},
+	{"POSTROUTING", []Stage{stage("mangle", -150), stage("nat", 100)}},
 }
 
 // bridgeHooks are the hooks of the bridge family, in the order a frame may
